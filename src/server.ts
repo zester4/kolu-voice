@@ -1,0 +1,170 @@
+// Always-on entry point. Serves three things:
+//   POST /twilio/voice  Twilio asks here what to do with a call (TwiML).
+//   WS   /media         Twilio streams the call audio here.
+//   GET  /healthz       Railway health check.
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { WebSocketServer } from "ws";
+import { callKolu, isValidTwilioSignature, requireEnv } from "./kolu.js";
+import { type CallConfig, handleMediaStream, type PendingCall } from "./session.js";
+
+const PUBLIC_BASE_URL = requireEnv("PUBLIC_BASE_URL").replace(/\/$/, "");
+const PORT = Number(process.env.PORT ?? 8080);
+const PENDING_TTL_MS = 20 * 60 * 1000;
+const MAX_BODY_BYTES = 16 * 1024;
+
+// Calls that Kolu has resolved, waiting for Twilio to open the media stream.
+// Single use: a callId is removed when its stream starts. The bridge must run
+// as one instance, because this map lives in memory.
+const pendingCalls = new Map<string, { call: PendingCall; expires: number }>();
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [callId, entry] of pendingCalls) {
+    if (entry.expires < now) {
+      pendingCalls.delete(callId);
+    }
+  }
+}, 60_000).unref();
+
+function sendXml(res: ServerResponse, status: number, xml: string) {
+  res.writeHead(status, { "content-type": "text/xml; charset=utf-8" });
+  res.end(`<?xml version="1.0" encoding="UTF-8"?>${xml}`);
+}
+
+function sendText(res: ServerResponse, status: number, text: string) {
+  res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
+  res.end(text);
+}
+
+async function readForm(req: IncomingMessage): Promise<Record<string, string>> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_BODY_BYTES) {
+      throw new Error("body too large");
+    }
+    chunks.push(chunk as Buffer);
+  }
+  const params = new URLSearchParams(Buffer.concat(chunks).toString("utf-8"));
+  return Object.fromEntries(params.entries());
+}
+
+async function handleVoiceWebhook(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL
+) {
+  const params = await readForm(req);
+  const callId = url.searchParams.get("callId");
+
+  // Kolu finds the call by callId for outbound calls, and by the dialled
+  // number for inbound calls. It answers with the agent's configuration and
+  // the subaccount's auth token, which Twilio's signature needs.
+  const resolved = await callKolu<{
+    accountSid: string;
+    authToken: string;
+    callId: string;
+    config: CallConfig;
+  }>("resolve", callId
+    ? { callId }
+    : {
+        callSid: params.CallSid,
+        direction: "inbound",
+        from: params.From,
+        to: params.To,
+      });
+
+  if (!resolved) {
+    sendXml(
+      res,
+      200,
+      "<Response><Say>This number is not in service.</Say><Hangup/></Response>"
+    );
+    return;
+  }
+
+  const signature = req.headers["x-twilio-signature"];
+  const valid =
+    typeof signature === "string" &&
+    isValidTwilioSignature(
+      resolved.authToken,
+      `${PUBLIC_BASE_URL}${req.url ?? ""}`,
+      params,
+      signature
+    );
+  if (!valid) {
+    sendText(res, 403, "forbidden");
+    return;
+  }
+
+  pendingCalls.set(resolved.callId, {
+    call: {
+      accountSid: resolved.accountSid,
+      authToken: resolved.authToken,
+      callId: resolved.callId,
+      config: resolved.config,
+    },
+    expires: Date.now() + PENDING_TTL_MS,
+  });
+
+  const mediaUrl = `${PUBLIC_BASE_URL.replace(/^http/, "ws")}/media`;
+  sendXml(
+    res,
+    200,
+    `<Response><Connect><Stream url="${mediaUrl}"><Parameter name="callId" value="${resolved.callId}"/></Stream></Connect></Response>`
+  );
+}
+
+const server = createServer((req, res) => {
+  const url = new URL(req.url ?? "/", PUBLIC_BASE_URL);
+  if (req.method === "GET" && url.pathname === "/healthz") {
+    sendText(res, 200, "ok");
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/twilio/voice") {
+    handleVoiceWebhook(req, res, url).catch((error: unknown) => {
+      console.error(
+        "[voice] webhook failed",
+        error instanceof Error ? error.name : "UnknownError"
+      );
+      if (!res.headersSent) {
+        sendXml(
+          res,
+          200,
+          "<Response><Say>Sorry, something went wrong. Please try again later.</Say><Hangup/></Response>"
+        );
+      }
+    });
+    return;
+  }
+  sendText(res, 404, "not found");
+});
+
+const mediaServer = new WebSocketServer({ noServer: true });
+
+mediaServer.on("connection", (socket) => {
+  handleMediaStream(socket, (callId) => {
+    const entry = pendingCalls.get(callId);
+    pendingCalls.delete(callId);
+    if (!entry || entry.expires < Date.now()) {
+      return undefined;
+    }
+    return entry.call;
+  });
+});
+
+server.on("upgrade", (req, socket, head) => {
+  const url = new URL(req.url ?? "/", PUBLIC_BASE_URL);
+  if (url.pathname !== "/media") {
+    socket.destroy();
+    return;
+  }
+  mediaServer.handleUpgrade(req, socket, head, (ws) => {
+    mediaServer.emit("connection", ws, req);
+  });
+});
+
+server.listen(PORT, () => {
+  console.log(`[voice] bridge listening on ${PORT}`);
+});
