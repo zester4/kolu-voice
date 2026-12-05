@@ -53,6 +53,7 @@ const FUNCTIONS = [
   {
     description:
       "Transfer the caller to the business owner. Use only when the caller asks for a person and the business has set a transfer number.",
+    defer_until_eot: true,
     name: "transfer_to_owner",
     parameters: {
       properties: {
@@ -65,6 +66,7 @@ const FUNCTIONS = [
   {
     description:
       "End the call. Use it after the caller has no more requests and you have said goodbye.",
+    defer_until_eot: true,
     name: "end_call",
     parameters: { properties: {}, type: "object" },
   },

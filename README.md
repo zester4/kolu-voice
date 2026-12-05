@@ -37,7 +37,7 @@ calls.
 - Outbound: Kolu places the call through Twilio and points it at `/twilio/voice?callId=...`. The same path follows.
 - The media stream starts with the `callId`. The bridge takes that pending call once, opens the Deepgram agent with the settings Kolu sent, and relays audio both ways.
 - Barge-in: when the caller talks over the agent, the bridge clears Twilio's audio buffer.
-- Functions the agent can call: `take_message` (saved in Kolu), `transfer_to_owner` (Twilio dials the owner's number), `end_call` (Twilio hangs up).
+- Functions the agent can call: `take_message` (saved in Kolu), `transfer_to_owner` (Twilio dials the owner's number), `end_call` (Twilio hangs up). The last two are marked `defer_until_eot`, so they run only once the caller has finished speaking.
 - Transcript turns are sent to Kolu every few seconds, and a final report is sent when the call ends.
 
 ## Calls from this bridge to Kolu
