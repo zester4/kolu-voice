@@ -10,6 +10,11 @@ export type CallConfig = {
   greeting: string;
   listen: Record<string, unknown>;
   speak: Record<string, unknown>;
+  functions?: Array<{
+    description: string;
+    name: string;
+    parameters: Record<string, unknown>;
+  }>;
   think: { provider: Record<string, unknown>; prompt: string };
   thinkLive?: Record<string, unknown>;
   transferNumber: string | null;
@@ -28,8 +33,9 @@ const FLUSH_MS = 4000;
 const MAX_QUEUED_AUDIO_BYTES = 480_000;
 const HANGUP_FALLBACK_MS = 15_000;
 
-// Functions the model may call. take_message goes to Kolu. transfer_to_owner
-// and end_call act on the phone call directly.
+// Functions the model may call. transfer_to_owner and end_call act on the phone
+// call directly. Everything else, including take_message and the owner's tools,
+// runs in Kolu.
 const FUNCTIONS = [
   {
     description:
@@ -108,7 +114,7 @@ function agentSettings(config: CallConfig) {
       listen: config.listen,
       speak: config.speak,
       think: {
-        functions: FUNCTIONS,
+        functions: [...FUNCTIONS, ...(config.functions ?? [])],
         prompt: config.think.prompt,
         provider: config.think.provider,
       },
@@ -208,14 +214,6 @@ export function handleMediaStream(
 
   const runFunction = async (fn: AgentFunctionCall): Promise<string> => {
     try {
-      if (fn.name === "take_message") {
-        const reply = await callKolu<{ message: string }>("tool", {
-          arguments: fn.arguments,
-          callId: call?.callId,
-          name: fn.name,
-        });
-        return reply?.message ?? "The message could not be saved.";
-      }
       if (fn.name === "transfer_to_owner") {
         const number = call?.config.transferNumber;
         if (!(call && number)) {
@@ -236,7 +234,13 @@ export function handleMediaStream(
         }, HANGUP_FALLBACK_MS);
         return "Say goodbye. The call ends when you finish.";
       }
-      return `There is no function called ${fn.name}.`;
+      // Everything else, including take_message and the owner's tools, runs in Kolu.
+      const reply = await callKolu<{ message: string }>("tool", {
+        arguments: fn.arguments,
+        callId: call?.callId,
+        name: fn.name,
+      });
+      return reply?.message ?? "That did not work. Tell the caller you will pass it on.";
     } catch (error) {
       console.error("[voice] function failed", fn.name, errorName(error));
       return "That did not work. Tell the caller you will pass the message on.";
