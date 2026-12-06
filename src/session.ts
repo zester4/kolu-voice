@@ -11,6 +11,7 @@ export type CallConfig = {
   listen: Record<string, unknown>;
   speak: Record<string, unknown>;
   think: { provider: Record<string, unknown>; prompt: string };
+  thinkLive?: Record<string, unknown>;
   transferNumber: string | null;
 };
 
@@ -111,6 +112,7 @@ function agentSettings(config: CallConfig) {
         prompt: config.think.prompt,
         provider: config.think.provider,
       },
+      ...(config.thinkLive ? { think_live: config.thinkLive } : {}),
     },
     audio: {
       input: { encoding: "mulaw", sample_rate: 8000 },
