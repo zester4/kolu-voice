@@ -290,6 +290,12 @@ export function handleMediaStream(
       }
       case "FunctionCallRequest": {
         const functions = (message.functions ?? []) as AgentFunctionCall[];
+        // Every tool request the model makes. If none appears on a call where the
+        // model spoke tool syntax, the model never asked for a tool.
+        console.info("[voice] function call request", {
+          clientSide: functions.map((fn) => fn.client_side === true),
+          names: functions.map((fn) => fn.name),
+        });
         for (const fn of functions) {
           if (!fn.client_side) {
             continue;
@@ -326,7 +332,13 @@ export function handleMediaStream(
       headers: { Authorization: `Token ${DEEPGRAM_KEY}` },
     });
     agent.on("open", () => {
-      agent?.send(JSON.stringify(agentSettings(config)));
+      const settings = agentSettings(config);
+      // Log the tool names, never their arguments or the caller's words.
+      console.info("[voice] settings sent", {
+        functions: settings.agent.think.functions.map((fn) => fn.name),
+        model: (settings.agent.think.provider as { model?: unknown }).model,
+      });
+      agent?.send(JSON.stringify(settings));
     });
     agent.on("message", (raw, isBinary) => {
       onAgentMessage(raw, isBinary).catch((error: unknown) =>
