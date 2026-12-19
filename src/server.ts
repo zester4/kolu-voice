@@ -149,6 +149,9 @@ const server = createServer((req, res) => {
   sendText(res, 404, "not found");
 });
 
+// Off by default. See the upgrade handler.
+const MEDIA_TOKEN_ENFORCE = process.env.MEDIA_TOKEN_ENFORCE === "1";
+
 const mediaServer = new WebSocketServer({ noServer: true });
 
 mediaServer.on("connection", (socket) => {
@@ -168,13 +171,24 @@ server.on("upgrade", (req, socket, head) => {
     socket.destroy();
     return;
   }
-  // Refuse any media connection that is not for a call this bridge resolved.
+  // Check that the media connection is for a call this bridge resolved. By default this
+  // only logs a failure, so a rollout cannot break calls if Twilio drops the query string.
+  // Set MEDIA_TOKEN_ENFORCE=1 to refuse those connections once the logs show every call
+  // arrives with a valid token.
   const callId = url.searchParams.get("callId") ?? "";
   const token = url.searchParams.get("t") ?? "";
-  if (!(callId && token && isValidMediaToken(callId, token))) {
-    socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
-    socket.destroy();
-    return;
+  const valid = Boolean(callId && token && isValidMediaToken(callId, token));
+  if (!valid) {
+    console.warn("[media] connection without a valid token", {
+      enforced: MEDIA_TOKEN_ENFORCE,
+      hasCallId: Boolean(callId),
+      hasToken: Boolean(token),
+    });
+    if (MEDIA_TOKEN_ENFORCE) {
+      socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
   }
   mediaServer.handleUpgrade(req, socket, head, (ws) => {
     mediaServer.emit("connection", ws, req);
