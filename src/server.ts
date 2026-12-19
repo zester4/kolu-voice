@@ -4,7 +4,13 @@
 //   GET  /healthz       Railway health check.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { WebSocketServer } from "ws";
-import { callKolu, isValidTwilioSignature, requireEnv } from "./kolu.js";
+import {
+  callKolu,
+  isValidMediaToken,
+  isValidTwilioSignature,
+  mediaToken,
+  requireEnv,
+} from "./kolu.js";
 import { type CallConfig, handleMediaStream, type PendingCall } from "./session.js";
 
 const PUBLIC_BASE_URL = requireEnv("PUBLIC_BASE_URL").replace(/\/$/, "");
@@ -108,7 +114,9 @@ async function handleVoiceWebhook(
     expires: Date.now() + PENDING_TTL_MS,
   });
 
-  const mediaUrl = `${PUBLIC_BASE_URL.replace(/^http/, "ws")}/media`;
+  // The URL carries the call id and a token that only this bridge can make, so the media
+  // connection can be checked before it is accepted.
+  const mediaUrl = `${PUBLIC_BASE_URL.replace(/^http/, "ws")}/media?callId=${encodeURIComponent(resolved.callId)}&t=${mediaToken(resolved.callId)}`;
   sendXml(
     res,
     200,
@@ -157,6 +165,14 @@ mediaServer.on("connection", (socket) => {
 server.on("upgrade", (req, socket, head) => {
   const url = new URL(req.url ?? "/", PUBLIC_BASE_URL);
   if (url.pathname !== "/media") {
+    socket.destroy();
+    return;
+  }
+  // Refuse any media connection that is not for a call this bridge resolved.
+  const callId = url.searchParams.get("callId") ?? "";
+  const token = url.searchParams.get("t") ?? "";
+  if (!(callId && token && isValidMediaToken(callId, token))) {
+    socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
     socket.destroy();
     return;
   }
