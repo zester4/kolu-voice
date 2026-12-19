@@ -4,7 +4,13 @@
 //   GET  /healthz       Railway health check.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { WebSocketServer } from "ws";
-import { callKolu, isValidTwilioSignature, requireEnv } from "./kolu.js";
+import {
+  callKolu,
+  isValidMediaToken,
+  isValidTwilioSignature,
+  mediaToken,
+  requireEnv,
+} from "./kolu.js";
 import { type CallConfig, handleMediaStream, type PendingCall } from "./session.js";
 
 const PUBLIC_BASE_URL = requireEnv("PUBLIC_BASE_URL").replace(/\/$/, "");
@@ -108,7 +114,9 @@ async function handleVoiceWebhook(
     expires: Date.now() + PENDING_TTL_MS,
   });
 
-  const mediaUrl = `${PUBLIC_BASE_URL.replace(/^http/, "ws")}/media`;
+  // The URL carries the call id and a token that only this bridge can make, so the media
+  // connection can be checked before it is accepted.
+  const mediaUrl = `${PUBLIC_BASE_URL.replace(/^http/, "ws")}/media?callId=${encodeURIComponent(resolved.callId)}&t=${mediaToken(resolved.callId)}`;
   sendXml(
     res,
     200,
@@ -141,6 +149,9 @@ const server = createServer((req, res) => {
   sendText(res, 404, "not found");
 });
 
+// Off by default. See the upgrade handler.
+const MEDIA_TOKEN_ENFORCE = process.env.MEDIA_TOKEN_ENFORCE === "1";
+
 const mediaServer = new WebSocketServer({ noServer: true });
 
 mediaServer.on("connection", (socket) => {
@@ -159,6 +170,25 @@ server.on("upgrade", (req, socket, head) => {
   if (url.pathname !== "/media") {
     socket.destroy();
     return;
+  }
+  // Check that the media connection is for a call this bridge resolved. By default this
+  // only logs a failure, so a rollout cannot break calls if Twilio drops the query string.
+  // Set MEDIA_TOKEN_ENFORCE=1 to refuse those connections once the logs show every call
+  // arrives with a valid token.
+  const callId = url.searchParams.get("callId") ?? "";
+  const token = url.searchParams.get("t") ?? "";
+  const valid = Boolean(callId && token && isValidMediaToken(callId, token));
+  if (!valid) {
+    console.warn("[media] connection without a valid token", {
+      enforced: MEDIA_TOKEN_ENFORCE,
+      hasCallId: Boolean(callId),
+      hasToken: Boolean(token),
+    });
+    if (MEDIA_TOKEN_ENFORCE) {
+      socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
   }
   mediaServer.handleUpgrade(req, socket, head, (ws) => {
     mediaServer.emit("connection", ws, req);

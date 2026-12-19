@@ -19,6 +19,19 @@ export function sign(body: string, timestamp: string): string {
   return createHmac("sha256", SECRET).update(`${timestamp}.${body}`).digest("hex");
 }
 
+// Proves that a media connection belongs to a call this bridge resolved. Twilio does not
+// sign WebSocket handshakes, so the stream URL carries this token, and the bridge checks
+// it before accepting the connection. Domain-separated from the request signatures above.
+export function mediaToken(callId: string): string {
+  return createHmac("sha256", SECRET).update(`media:${callId}`).digest("hex");
+}
+
+export function isValidMediaToken(callId: string, token: string): boolean {
+  const expected = Buffer.from(mediaToken(callId));
+  const given = Buffer.from(token);
+  return expected.length === given.length && timingSafeEqual(expected, given);
+}
+
 // Returns null when Kolu answers 404 (for example, an unknown phone number).
 export async function callKolu<T>(
   path: string,
