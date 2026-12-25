@@ -14,6 +14,9 @@ import {
 import { type CallConfig, handleMediaStream, type PendingCall } from "./session.js";
 
 const PUBLIC_BASE_URL = requireEnv("PUBLIC_BASE_URL").replace(/\/$/, "");
+const KOLU_BASE_URL = requireEnv("KOLU_BASE_URL").replace(/\/$/, "");
+// Must match QUEUE_NAME in Kolu (lib/voice/queue-rules.ts).
+const QUEUE_NAME = "inbound";
 const PORT = Number(process.env.PORT ?? 8080);
 const MAX_BODY_BYTES = 16 * 1024;
 
@@ -65,6 +68,7 @@ async function handleVoiceWebhook(
     authToken: string;
     callId: string;
     config: CallConfig;
+    queued?: boolean;
   }>("resolve", callId
     ? { callId }
     : {
@@ -94,6 +98,17 @@ async function handleVoiceWebhook(
     );
   if (!valid) {
     sendText(res, 403, "forbidden");
+    return;
+  }
+
+  // No free slot: the caller waits on hold in the queue. Kolu moves them to the front of the
+  // queue when a slot frees, and Twilio then requests this webhook again with the callId.
+  if (resolved.queued) {
+    sendXml(
+      res,
+      200,
+      `<Response><Enqueue waitUrl="${KOLU_BASE_URL}/api/voice/hold" waitUrlMethod="POST">${QUEUE_NAME}</Enqueue></Response>`
+    );
     return;
   }
 
