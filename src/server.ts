@@ -15,22 +15,15 @@ import { type CallConfig, handleMediaStream, type PendingCall } from "./session.
 
 const PUBLIC_BASE_URL = requireEnv("PUBLIC_BASE_URL").replace(/\/$/, "");
 const PORT = Number(process.env.PORT ?? 8080);
-const PENDING_TTL_MS = 20 * 60 * 1000;
 const MAX_BODY_BYTES = 16 * 1024;
 
-// Calls that Kolu has resolved, waiting for Twilio to open the media stream.
-// Single use: a callId is removed when its stream starts. The bridge must run
-// as one instance, because this map lives in memory.
-const pendingCalls = new Map<string, { call: PendingCall; expires: number }>();
-
-setInterval(() => {
-  const now = Date.now();
-  for (const [callId, entry] of pendingCalls) {
-    if (entry.expires < now) {
-      pendingCalls.delete(callId);
-    }
-  }
-}, 60_000).unref();
+// A call's configuration is not kept here. When its media stream opens, the bridge asks
+// Kolu to claim it. Kolu keeps the pending calls in its database and gives each one out
+// once, so any bridge instance can take any call.
+async function claimFromKolu(callId: string): Promise<PendingCall | undefined> {
+  const claimed = await callKolu<PendingCall>("claim", { callId });
+  return claimed ?? undefined;
+}
 
 function sendXml(res: ServerResponse, status: number, xml: string) {
   res.writeHead(status, { "content-type": "text/xml; charset=utf-8" });
@@ -104,16 +97,6 @@ async function handleVoiceWebhook(
     return;
   }
 
-  pendingCalls.set(resolved.callId, {
-    call: {
-      accountSid: resolved.accountSid,
-      authToken: resolved.authToken,
-      callId: resolved.callId,
-      config: resolved.config,
-    },
-    expires: Date.now() + PENDING_TTL_MS,
-  });
-
   // The URL carries the call id and a token that only this bridge can make, so the media
   // connection can be checked before it is accepted.
   const mediaUrl = `${PUBLIC_BASE_URL.replace(/^http/, "ws")}/media?callId=${encodeURIComponent(resolved.callId)}&t=${mediaToken(resolved.callId)}`;
@@ -155,14 +138,7 @@ const MEDIA_TOKEN_ENFORCE = process.env.MEDIA_TOKEN_ENFORCE === "1";
 const mediaServer = new WebSocketServer({ noServer: true });
 
 mediaServer.on("connection", (socket) => {
-  handleMediaStream(socket, (callId) => {
-    const entry = pendingCalls.get(callId);
-    pendingCalls.delete(callId);
-    if (!entry || entry.expires < Date.now()) {
-      return undefined;
-    }
-    return entry.call;
-  });
+  handleMediaStream(socket, claimFromKolu);
 });
 
 server.on("upgrade", (req, socket, head) => {
