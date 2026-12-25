@@ -128,11 +128,11 @@ function agentSettings(config: CallConfig) {
   };
 }
 
-// Runs one call. `claim` hands back the pending call for the callId Twilio
-// passed in the stream, and removes it so it cannot be used twice.
+// Runs one call. `claim` asks Kolu for the call's configuration when the stream
+// opens. Kolu gives it out once, so a call cannot be used twice.
 export function handleMediaStream(
   twilio: WebSocket,
-  claim: (callId: string) => PendingCall | undefined
+  claim: (callId: string) => Promise<PendingCall | undefined>
 ): void {
   let streamSid = "";
   let callSid = "";
@@ -353,12 +353,20 @@ export function handleMediaStream(
     });
   };
 
-  const onStart = (start: NonNullable<TwilioEvent["start"]>) => {
+  const onStart = async (start: NonNullable<TwilioEvent["start"]>) => {
     streamSid = start.streamSid;
     callSid = start.callSid;
     const callId = start.customParameters?.callId;
-    const pending = callId ? claim(callId) : undefined;
-    if (!pending) {
+    let pending: PendingCall | undefined;
+    try {
+      pending = callId ? await claim(callId) : undefined;
+    } catch (error) {
+      console.error("[voice] claim failed", {
+        errorName: error instanceof Error ? error.name : "UnknownError",
+      });
+      pending = undefined;
+    }
+    if (!pending || twilio.readyState !== WebSocket.OPEN) {
       twilio.close();
       return;
     }
@@ -387,7 +395,7 @@ export function handleMediaStream(
       return;
     }
     if (event.event === "start" && event.start) {
-      onStart(event.start);
+      void onStart(event.start);
     } else if (event.event === "media" && event.media) {
       onMedia(event.media.payload);
     } else if (event.event === "stop") {
