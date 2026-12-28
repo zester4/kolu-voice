@@ -1,6 +1,7 @@
-// Always-on entry point. Serves three things:
+// Always-on entry point. Serves:
 //   POST /twilio/voice  Twilio asks here what to do with a call (TwiML).
 //   WS   /media         Twilio streams the call audio here.
+//   WS   /recall-video  Recall.ai streams screenshare PNG frames here.
 //   GET  /healthz       Railway health check.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { WebSocketServer } from "ws";
@@ -11,6 +12,14 @@ import {
   mediaToken,
   requireEnv,
 } from "./kolu.js";
+import {
+  authorizeRecallVideoUpgrade,
+  handleRecallVideoSocket,
+  RECALL_VIDEO_MAX_PAYLOAD_BYTES,
+  RECALL_VIDEO_PATH,
+  recallWorkspaceSecret,
+  rejectUpgrade,
+} from "./recall-video.js";
 import { type CallConfig, handleMediaStream, type PendingCall } from "./session.js";
 
 const PUBLIC_BASE_URL = requireEnv("PUBLIC_BASE_URL").replace(/\/$/, "");
@@ -151,13 +160,41 @@ const server = createServer((req, res) => {
 const MEDIA_TOKEN_ENFORCE = process.env.MEDIA_TOKEN_ENFORCE === "1";
 
 const mediaServer = new WebSocketServer({ noServer: true });
+const recallVideoServer = new WebSocketServer({
+  maxPayload: RECALL_VIDEO_MAX_PAYLOAD_BYTES,
+  noServer: true,
+});
 
 mediaServer.on("connection", (socket) => {
   handleMediaStream(socket, claimFromKolu);
 });
 
+recallVideoServer.on("connection", (socket) => {
+  const secret = recallWorkspaceSecret();
+  if (!secret) {
+    socket.close();
+    return;
+  }
+  handleRecallVideoSocket(socket, {
+    koluBaseUrl: KOLU_BASE_URL,
+    secret,
+  });
+});
+
 server.on("upgrade", (req, socket, head) => {
   const url = new URL(req.url ?? "/", PUBLIC_BASE_URL);
+  if (url.pathname === RECALL_VIDEO_PATH) {
+    const decision = authorizeRecallVideoUpgrade({ headers: req.headers });
+    if (!decision.ok) {
+      console.warn("[recall-video] upgrade rejected", { status: decision.status });
+      rejectUpgrade(socket, decision.status, decision.message);
+      return;
+    }
+    recallVideoServer.handleUpgrade(req, socket, head, (ws) => {
+      recallVideoServer.emit("connection", ws, req);
+    });
+    return;
+  }
   if (url.pathname !== "/media") {
     socket.destroy();
     return;
