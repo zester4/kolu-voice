@@ -7,9 +7,10 @@ calls.
 
 ## Files
 
-- `src/server.ts`: HTTP and WebSocket entry point. Serves `/twilio/voice`, `/media` and `/healthz`.
+- `src/server.ts`: HTTP and WebSocket entry point. Serves `/twilio/voice`, `/media`, `/recall-video` and `/healthz`.
 - `src/session.ts`: relays audio between Twilio and Deepgram, runs the agent's functions, saves the transcript.
 - `src/kolu.ts`: signed requests to Kolu, Twilio signature check, Twilio call updates.
+- `src/recall-video.ts`: Recall.ai screenshare WebSocket receiver. Verifies the upgrade, keeps screenshare frames, and forwards them to Kolu.
 
 ## Environment variables
 
@@ -19,6 +20,9 @@ calls.
 | `KOLU_BASE_URL` | The Kolu app's address, for example `https://kolu.example.com` (no trailing slash). |
 | `VOICE_BRIDGE_SECRET` | The same long random string as in Kolu's `VOICE_BRIDGE_SECRET`. |
 | `DEEPGRAM_API_KEY` | Deepgram API key. |
+| `RECALL_WORKSPACE_VERIFICATION_SECRET` | Recall workspace verification secret, format `whsec_<base64>`. Required for `/recall-video`. If it is unset, that path returns 503 and voice calls keep working. |
+| `RECALL_VIDEO_WEBSOCKET_URL` | Documented for Recall bot setup, not read by this process. Set Recall's realtime websocket URL to `wss://<kolu-voice-host>/recall-video`. |
+| `RECALL_VIDEO_THROTTLE_MS` | Optional. Minimum gap between forwarded screenshare frames for the same bot. Defaults to `5000`. |
 | `PORT` | Set by Railway. Leave it alone. |
 
 ## Railway setup
@@ -39,6 +43,10 @@ calls.
 - Barge-in: when the caller talks over the agent, the bridge clears Twilio's audio buffer.
 - Functions the agent can call: `take_message` (saved in Kolu), `transfer_to_owner` (Twilio dials the owner's number), `end_call` (Twilio hangs up). The last two are marked `defer_until_eot`, so they run only once the caller has finished speaking.
 - Transcript turns are sent to Kolu every few seconds, and a final report is sent when the call ends.
+
+## Recall screenshare frames
+
+Recall can open `wss://<this-host>/recall-video` and send `video_separate_png.data` events. The upgrade is checked with Recall's workspace signature (`webhook-id` / `webhook-timestamp` / `webhook-signature`, or the legacy `svix-*` names) over an empty payload. Webcam frames are dropped. Screenshare frames are forwarded at most once every `RECALL_VIDEO_THROTTLE_MS` per bot to `KOLU_BASE_URL/api/webhooks/recall/video`, signed again with the same workspace secret so Kolu can verify the POST.
 
 ## Calls from this bridge to Kolu
 
